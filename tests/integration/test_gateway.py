@@ -76,6 +76,14 @@ def test_health_is_answered_by_the_gateway(client):
     assert httpx.get(f"{HTTP}/health").status_code == 200
 
 
+def test_index_lists_only_endpoints_that_exist(client):
+    index = client.get("/").json()
+    assert index["service"] == "api-gateway"
+    for endpoint in index["endpoints"]:
+        assert client.request(endpoint["method"], endpoint["path"]).status_code != 404, endpoint
+    assert client.get("/no-such-path").status_code == 404
+
+
 def test_plain_http_follows_enforce_https():
     expected = 426 if ENV["ENFORCE_HTTPS"] == "true" else 401
     assert httpx.get(f"{HTTP}/api/v1/users/me").status_code == expected
@@ -153,14 +161,15 @@ def test_response_headers(client):
 
 
 def test_cors_allows_only_configured_origins(client):
-    def preflight(origin):
+    def preflight(origin, path="/api/v1/users/me"):
         return client.options(
-            "/api/v1/users/me",
+            path,
             headers={"Origin": origin, "Access-Control-Request-Method": "GET"},
         ).headers.get("Access-Control-Allow-Origin")
 
     allowed = ENV["CORS_ORIGINS"].split(",")[0].strip()
-    assert preflight(allowed) == allowed
+    for path in ("/", "/health", "/api/v1/auth/login", "/api/v1/users/me", "/api/v1/products"):
+        assert preflight(allowed, path) == allowed, path
     assert preflight("https://evil.example") != "https://evil.example"
 
 

@@ -137,13 +137,39 @@ routes:
   - name: gateway-health
     paths: ["~/health$"]
     protocols: [http, https]
-    methods: [GET]
+    methods: [GET, OPTIONS]
     plugins:
       - name: request-termination
         config:
           status_code: 200
           content_type: application/json; charset=utf-8
           body: '{"status":"ok","service":"api-gateway"}'
+
+  # Tells people who open the gateway's address what they can call. Matches "/"
+  # only; any other unknown path still gets a 404.
+  - name: gateway-index
+    paths: ["~/$"]
+    protocols: [http, https]
+    methods: [GET, OPTIONS]
+    plugins:
+      - name: request-termination
+        config:
+          status_code: 200
+          content_type: application/json; charset=utf-8
+          body: |
+            {
+              "service": "api-gateway",
+              "endpoints": [
+                {"method": "GET", "path": "/health", "access": "public"},
+                {"method": "POST", "path": "/api/v1/auth/login", "access": "public"},
+                {"method": "POST", "path": "/api/v1/auth/refresh", "access": "refresh token"},
+                {"method": "POST", "path": "/api/v1/auth/logout", "access": "refresh token"},
+                {"method": "GET", "path": "/api/v1/users/me", "access": "bearer token"},
+                {"method": "GET", "path": "/api/v1/users", "access": "bearer token"},
+                {"method": "GET", "path": "/api/v1/products", "access": "bearer token"},
+                {"method": "GET", "path": "/partner/v1/catalog", "access": "api key"}
+              ]
+            }
 
 plugins:
   # Runs before authentication: discard identity headers sent by the client, so

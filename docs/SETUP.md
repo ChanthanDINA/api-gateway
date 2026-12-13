@@ -187,12 +187,28 @@ Check HTTPS. The certificate is self-signed, so the command names it explicitly;
 curl.exe --cacert secrets/tls/tls.crt --ssl-no-revoke https://localhost:8443/health
 ```
 
-### 5.3 Open the monitoring tools
+### 5.3 Use the browser test client
+
+```powershell
+docker compose --profile dev up -d --wait
+```
+
+Open http://localhost:5173 and choose **Run all checks**. You can also sign in and call each API to see its response. The forms are filled in from `.env`.
+
+The client shows the demo credentials to anyone using your computer, so it starts only with `--profile dev`. Don't run it in production. To remove it:
+
+```powershell
+docker compose rm -sf test-client
+```
+
+### 5.4 Open the monitoring tools
 
 - **Grafana**, http://localhost:3000: sign in as `admin` with `GRAFANA_ADMIN_PASSWORD` from `.env`. The API Gateway dashboard is the home page. Graphs need a minute or two of traffic.
 - **Prometheus**, http://localhost:9090/targets: every target should be `UP`.
 
 ## 6. Stop
+
+If you started the test client, add `--profile dev` after `docker compose` in the commands below so that it stops too.
 
 ```powershell
 docker compose stop      # pause; "docker compose start" resumes

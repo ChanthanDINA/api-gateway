@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>API Gateway test client</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header>
+    <h1>API Gateway test client</h1>
+    <label>Gateway
+      <select id="gateway">
+        <option>http://localhost:8000</option>
+        <option>https://localhost:8443</option>
+      </select>
+    </label>
+  </header>
+  <p id="https-hint" class="hint" hidden>
+    The development certificate is self-signed. First open
+    <a href="https://localhost:8443/health" target="_blank" rel="noopener">https://localhost:8443/health</a>
+    and accept the browser warning, or every call will fail.
+  </p>
+
+  <main>
+    <div class="column">
+      <section>
+        <h2>Automatic check</h2>
+        <p>Runs every API, including calls that must be refused. Signs you in with the details below.</p>
+        <button id="run-checks" class="primary">Run all checks</button>
+        <button id="run-limit">Test login rate limit</button>
+        <p class="hint">The rate limit test blocks logins for up to a minute.</p>
+        <p id="summary" role="status"></p>
+        <ol id="checks"></ol>
+      </section>
+
+      <section>
+        <h2>Session</h2>
+        <form id="login">
+          <label>Username <input id="username" autocomplete="off" required></label>
+          <label>Password <input id="password" type="password" autocomplete="off" required></label>
+          <button class="primary">Sign in</button>
+        </form>
+        <p id="session" role="status">Not signed in</p>
+        <button id="refresh" disabled>Refresh token</button>
+        <button id="logout" disabled>Sign out</button>
+      </section>
+
+      <section>
+        <h2>Call an API</h2>
+        <div id="calls">
+          <button data-path="/health">Health</button>
+          <button data-path="/">API list</button>
+          <button data-path="/api/v1/users/me">My profile</button>
+          <button data-path="/api/v1/users">Users</button>
+          <button data-path="/api/v1/products">Products</button>
+        </div>
+        <label>Partner API key <input id="api-key" type="password" autocomplete="off"></label>
+        <button id="partner">Partner catalog</button>
+      </section>
+    </div>
+
+    <section class="response">
+      <h2>Response</h2>
+      <p id="request-line">Choose an API to call. The response appears here.</p>
+      <dl id="details"></dl>
+      <pre id="body" tabindex="0" aria-label="Response body"></pre>
+    </section>
+  </main>
+</body>
+</html>

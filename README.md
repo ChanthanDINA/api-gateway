@@ -35,6 +35,8 @@ New to the project? The [setup and start guide](docs/SETUP.md) covers prerequisi
 
 ## Using the API
 
+To try every endpoint in a browser, run `docker compose --profile dev up -d` and open http://localhost:5173.
+
 ```powershell
 $base = "http://localhost:8000"
 $body = @{ username = "demo"; password = "<DEMO_PASSWORD from .env>" } | ConvertTo-Json
@@ -46,6 +48,7 @@ Invoke-RestMethod "$base/partner/v1/catalog" -Headers @{ apikey = "<PARTNER_API_
 
 | Public path | Method | Access | Limit per minute |
 |---|---|---|---|
+| `/` | GET | Public, lists the endpoints below | 100 per IP |
 | `/health` | GET | Public, answered by Kong | 100 per IP |
 | `/api/v1/auth/login` | POST | Public | 10 per IP |
 | `/api/v1/auth/refresh`, `/logout` | POST | Refresh token in body | 100 per IP |
@@ -152,7 +155,7 @@ pytest tests/integration       # needs the running stack
 
 Schema changes are Alembic migrations in `auth-service/migrations` and run automatically at startup.
 
-**To add a service**, copy `products-service`, then add it to `docker-compose.yml`, `kong/kong.yml.template` (upstream, service and route) and `monitoring/prometheus.yml`. Serve the API under `/v1`: Kong forwards only there, which keeps `/metrics` and `/health` private.
+**To add a service**, copy `products-service`, then add it to `docker-compose.yml`, `kong/kong.yml.template` (upstream, service, route and the `gateway-index` list) and `monitoring/prometheus.yml`. Serve the API under `/v1`: Kong forwards only there, which keeps `/metrics` and `/health` private.
 
 ```text
 common/             token checks, logging and metrics shared by the services
@@ -163,6 +166,7 @@ kong/               gateway configuration template
 scripts/            first-time setup and configuration rendering
 monitoring/         Prometheus, alert rules, Grafana dashboard
 docs/               setup and start guide
+test-client/        browser page for trying the APIs, development only
 tests/              unit, integration and smoke tests
 ```
 

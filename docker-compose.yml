@@ -218,6 +218,23 @@ services:
       - ./secrets/jwt-public:/run/jwt-public:ro
     networks: [gateway-net]
 
+  # Browser test client. It reveals the demo credentials to local users, so it
+  # only starts on request: docker compose --profile dev up -d
+  test-client:
+    <<: *app
+    image: python:3.12-slim
+    profiles: [dev]
+    user: "65534"
+    environment:
+      DEMO_USERNAME: ${DEMO_USERNAME:-}
+      DEMO_PASSWORD: ${DEMO_PASSWORD:-}
+      PARTNER_API_KEY: ${PARTNER_API_KEY:?Run scripts/bootstrap.py to create .env}
+    volumes:
+      - ./test-client:/client:ro
+    command: ["python", "/client/server.py"]
+    ports: ["127.0.0.1:5173:5173"]
+    networks: [edge-net]
+
   prometheus:
     <<: *defaults
     image: prom/prometheus:v3.17.0
