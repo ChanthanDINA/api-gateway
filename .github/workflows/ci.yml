@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17.12-alpine
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: auth_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d auth_test"
+          --health-interval 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install ./common -r auth-service/requirements.txt -r requirements-dev.txt pip-audit==2.10.1
+      - run: ruff check .
+      - run: ruff format --check .
+      - run: pytest common auth-service tests/unit
+        env:
+          DB_HOST: 127.0.0.1
+          DB_PORT: "5432"
+          DB_NAME: auth_test
+          DB_USER: postgres
+          DB_PASSWORD: test
+      - name: Check runtime dependencies for known vulnerabilities
+        run: |
+          python -m venv /tmp/runtime
+          /tmp/runtime/bin/pip install ./common -r auth-service/requirements.txt
+          /tmp/runtime/bin/pip freeze --exclude gateway-common > /tmp/runtime.txt
+          pip-audit -r /tmp/runtime.txt --no-deps --disable-pip
+
+  end-to-end:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-dev.txt
+      - run: docker run --rm -v "$PWD:/work" -w /work python:3.12-slim python scripts/bootstrap.py
+      - run: docker compose up -d --build --wait --wait-timeout 180
+      - run: pytest tests/integration
+      - if: failure()
+        run: docker compose ps -a && docker compose logs --tail 200

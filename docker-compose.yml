@@ -1,0 +1,272 @@
+name: standalone-api-gateway
+
+x-defaults: &defaults
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  logging:
+    driver: json-file
+    options: { max-size: 10m, max-file: "5" }
+
+x-app: &app
+  <<: *defaults
+  read_only: true
+  tmpfs: [/tmp]
+  mem_limit: 384m
+  pids_limit: 200
+
+x-jwt-verify: &jwt-verify
+  JWT_ISSUER: api-gateway-auth
+  JWT_AUDIENCE: api-gateway
+  JWT_PUBLIC_KEY_DIR: /run/jwt-public
+
+x-database: &database
+  DB_HOST: postgres
+  DB_NAME: gateway_app
+  DB_USER: gateway_app
+  DB_PASSWORD: ${POSTGRES_PASSWORD:?Run scripts/bootstrap.py to create .env}
+
+services:
+  config-renderer:
+    <<: *defaults
+    image: python:3.12-slim
+    restart: "no"
+    read_only: true
+    network_mode: none
+    # Needed to hand the rendered file to Kong's user on Linux hosts.
+    cap_add: [CHOWN, DAC_OVERRIDE]
+    environment:
+      PARTNER_API_KEY: ${PARTNER_API_KEY:?Run scripts/bootstrap.py to create .env}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Run scripts/bootstrap.py to create .env}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173}
+      ENFORCE_HTTPS: ${ENFORCE_HTTPS:-false}
+      RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-100}
+      LOGIN_RATE_LIMIT_PER_MINUTE: ${LOGIN_RATE_LIMIT_PER_MINUTE:-10}
+      PARTNER_RATE_LIMIT_PER_MINUTE: ${PARTNER_RATE_LIMIT_PER_MINUTE:-60}
+    volumes:
+      - ./kong:/templates:ro
+      - ./scripts:/scripts:ro
+      - ./secrets/jwt-public:/jwt-public:ro
+      - ./generated:/output
+    command: ["python", "/scripts/render_kong_config.py"]
+
+  kong:
+    <<: *defaults
+    image: kong:3.9.5-ubuntu
+    depends_on:
+      config-renderer: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+      auth-service: { condition: service_healthy }
+      users-service: { condition: service_healthy }
+      products-service: { condition: service_healthy }
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/run/kong:uid=1001,gid=1001,mode=0750
+    mem_limit: 1g
+    # Fail fast on DNS. Otherwise, while Redis is down, every request would wait
+    # several seconds for its name to resolve before being let through.
+    dns_opt: ["timeout:1", "attempts:1"]
+    environment:
+      KONG_PREFIX: /var/run/kong
+      KONG_DATABASE: "off"
+      KONG_DECLARATIVE_CONFIG: /kong/declarative/kong.yml
+      KONG_NGINX_WORKER_PROCESSES: ${KONG_WORKERS:-2}
+      KONG_PLUGINS: bundled
+      KONG_PROXY_LISTEN: 0.0.0.0:8000 reuseport, 0.0.0.0:8443 http2 ssl reuseport
+      KONG_SSL_CERT: /run/tls/tls.crt
+      KONG_SSL_CERT_KEY: /run/tls/tls.key
+      KONG_SSL_PROTOCOLS: TLSv1.2 TLSv1.3
+      # The Admin API has no authentication and exposes credentials, so it only
+      # listens inside this container. Metrics come from the Status API.
+      KONG_ADMIN_LISTEN: 127.0.0.1:8001
+      KONG_ADMIN_GUI_LISTEN: "off"
+      KONG_STATUS_LISTEN: 0.0.0.0:8100
+      KONG_HEADERS: "off"
+      KONG_ANONYMOUS_REPORTS: "off"
+      # Docker's DNS advertises a 10-minute TTL; re-resolve sooner so recreated
+      # or scaled services are picked up quickly.
+      KONG_DNS_VALID_TTL: "10"
+      # Set to your load balancer's address range so that client IPs, and thus
+      # rate limits, are taken from X-Forwarded-For.
+      KONG_TRUSTED_IPS: ${TRUSTED_PROXY_IPS:-}
+      KONG_REAL_IP_HEADER: X-Forwarded-For
+      KONG_REAL_IP_RECURSIVE: "on"
+      # An explicit field list. $$uri excludes the query string, which may hold
+      # sensitive values; headers and bodies are never logged.
+      KONG_NGINX_HTTP_LOG_FORMAT: >-
+        gateway_json escape=json '{"timestamp":"$$time_iso8601","service":"kong",
+        "request_id":"$$http_x_request_id","client_ip":"$$remote_addr","method":"$$request_method",
+        "path":"$$uri","status":"$$status","bytes_sent":"$$bytes_sent","duration_s":"$$request_time",
+        "upstream":"$$upstream_addr","upstream_status":"$$upstream_status","scheme":"$$scheme",
+        "consumer":"$$http_x_consumer_username","user_agent":"$$http_user_agent"}'
+      KONG_PROXY_ACCESS_LOG: /dev/stdout gateway_json
+      KONG_ADMIN_ACCESS_LOG: "off"
+      KONG_STATUS_ACCESS_LOG: "off"
+      KONG_PROXY_ERROR_LOG: /dev/stderr
+      KONG_ADMIN_ERROR_LOG: /dev/stderr
+      KONG_STATUS_ERROR_LOG: /dev/stderr
+    ports:
+      - "${GATEWAY_BIND:-127.0.0.1}:8000:8000"
+      - "${GATEWAY_BIND:-127.0.0.1}:8443:8443"
+    volumes:
+      - ./generated:/kong/declarative:ro
+      - ./secrets/tls:/run/tls:ro
+    networks: [edge-net, gateway-net, cache-net]
+    # Let in-flight requests finish before the container is killed.
+    stop_signal: SIGQUIT
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "kong", "health"]
+      interval: 10s
+      timeout: 5s
+      start_period: 15s
+      retries: 6
+
+  redis:
+    <<: *defaults
+    image: redis:8.2.13-alpine
+    user: redis
+    read_only: true
+    tmpfs: [/data]
+    mem_limit: 192m
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?Run scripts/bootstrap.py to create .env}
+    # Holds only short-lived rate-limit counters, so nothing is persisted.
+    command:
+      - sh
+      - -c
+      - >-
+        exec redis-server --requirepass "$$REDISCLI_AUTH" --save "" --appendonly no
+        --maxmemory 128mb --maxmemory-policy volatile-ttl
+    networks: [cache-net]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  postgres:
+    <<: *defaults
+    image: postgres:17.12-alpine
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    mem_limit: 512m
+    environment:
+      POSTGRES_DB: gateway_app
+      POSTGRES_USER: gateway_app
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run scripts/bootstrap.py to create .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks: [data-net]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gateway_app -d gateway_app"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # Applies schema migrations and syncs the demo user, then exits.
+  auth-migrate:
+    <<: *app
+    image: api-gateway/auth-service
+    build: &auth-build
+      context: ./auth-service
+      additional_contexts: { common: ./common }
+    restart: "no"
+    environment:
+      <<: *database
+      DEMO_USERNAME: ${DEMO_USERNAME:-}
+      DEMO_PASSWORD: ${DEMO_PASSWORD:-}
+    command: ["sh", "-c", "alembic upgrade head && python -m app.cli seed-demo"]
+    healthcheck: { disable: true }
+    depends_on:
+      postgres: { condition: service_healthy }
+    networks: [data-net]
+
+  auth-service:
+    <<: *app
+    image: api-gateway/auth-service
+    build: *auth-build
+    environment:
+      <<: [*database, *jwt-verify]
+      JWT_PRIVATE_KEY_DIR: /run/jwt-private
+      JWT_ACTIVE_KID: ${JWT_ACTIVE_KID:?Run scripts/bootstrap.py to create .env}
+      JWT_EXPIRE_MINUTES: ${JWT_EXPIRE_MINUTES:-15}
+      REFRESH_TOKEN_EXPIRE_HOURS: ${REFRESH_TOKEN_EXPIRE_HOURS:-12}
+    volumes:
+      - ./secrets/jwt-private:/run/jwt-private:ro
+    depends_on:
+      auth-migrate: { condition: service_completed_successfully }
+    networks: [gateway-net, data-net]
+
+  users-service:
+    <<: *app
+    build:
+      context: ./users-service
+      additional_contexts: { common: ./common }
+    environment: *jwt-verify
+    volumes:
+      - ./secrets/jwt-public:/run/jwt-public:ro
+    networks: [gateway-net]
+
+  products-service:
+    <<: *app
+    build:
+      context: ./products-service
+      additional_contexts: { common: ./common }
+    environment: *jwt-verify
+    volumes:
+      - ./secrets/jwt-public:/run/jwt-public:ro
+    networks: [gateway-net]
+
+  prometheus:
+    <<: *defaults
+    image: prom/prometheus:v3.17.0
+    read_only: true
+    mem_limit: 1g
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus_data:/prometheus
+    ports: ["127.0.0.1:9090:9090"]
+    networks: [gateway-net, monitoring-net]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9090/-/ready"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+
+  grafana:
+    <<: *defaults
+    image: grafana/grafana:13.3.3
+    mem_limit: 512m
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Run scripts/bootstrap.py to create .env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/api-gateway.json
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    ports: ["127.0.0.1:3000:3000"]
+    depends_on:
+      prometheus: { condition: service_healthy }
+    networks: [monitoring-net]
+
+networks:
+  # Only Kong and the monitoring UIs touch networks that can reach the host.
+  edge-net:
+  monitoring-net:
+  gateway-net: { internal: true }
+  cache-net: { internal: true }
+  data-net: { internal: true }
+
+volumes:
+  postgres_data:
+  prometheus_data:
+  grafana_data:

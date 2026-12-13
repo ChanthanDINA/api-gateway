@@ -1,0 +1,56 @@
+groups:
+  - name: api-gateway
+    rules:
+      - alert: TargetMissing
+        # A stopped container leaves DNS, so its "up" series disappears rather
+        # than turning 0; absent() covers that case.
+        expr: >-
+          up == 0
+          or absent(up{job="kong"})
+          or absent(up{job="auth-service"})
+          or absent(up{job="users-service"})
+          or absent(up{job="products-service"})
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.job }} is down or not being scraped"
+
+      - alert: UpstreamUnhealthy
+        expr: >-
+          max by (upstream, target)
+          (kong_upstream_target_health{state=~"unhealthy|dns_error", subsystem="http"}) == 1
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "Kong has no healthy connection to {{ $labels.upstream }} ({{ $labels.target }})"
+
+      - alert: HighServerErrorRate
+        expr: >-
+          sum by (service) (rate(kong_http_requests_total{service!="",code=~"5.."}[5m]))
+          / sum by (service) (rate(kong_http_requests_total{service!=""}[5m])) > 0.05
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.service }}: {{ $value | humanizePercentage }} of requests fail"
+
+      - alert: HighLatency
+        expr: >-
+          histogram_quantile(0.95,
+          sum by (service, le) (rate(kong_request_latency_ms_bucket{service!=""}[5m]))) > 1000
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.service }}: p95 latency is {{ $value | humanize }} ms"
+
+      - alert: LoginFailureSpike
+        expr: >-
+          sum(increase(auth_events_total{event=~"login_failed|login_locked|account_locked"}[5m])) > 50
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value | humanize }} failed logins in 5 minutes"
+
+      - alert: RefreshTokenReuse
+        expr: sum(increase(auth_events_total{event="refresh_reuse_detected"}[10m])) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "A spent refresh token was replayed; a session may have been stolen"

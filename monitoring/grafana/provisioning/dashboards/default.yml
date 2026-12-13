@@ -1,0 +1,5 @@
+apiVersion: 1
+providers:
+  - name: api-gateway
+    type: file
+    options: { path: /etc/grafana/dashboards }

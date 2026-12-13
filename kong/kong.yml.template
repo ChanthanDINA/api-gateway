@@ -1,0 +1,208 @@
+# Rendered to generated/kong.yml by scripts/render_kong_config.py.
+# __PLACEHOLDERS__ are replaced with quoted values; do not add quotes here.
+_format_version: "3.0"
+_transform: true
+
+# Each upstream probes readiness, so a service that loses its database is taken
+# out of rotation and clients get an immediate 503 instead of a timeout.
+upstreams:
+  - name: auth-upstream
+    targets: [{ target: "auth-service:8001" }]
+    healthchecks: &healthchecks
+      active:
+        type: http
+        http_path: /health
+        timeout: 4
+        healthy: { interval: 5, successes: 1 }
+        unhealthy: { interval: 5, http_failures: 2, tcp_failures: 2, timeouts: 2 }
+      passive:
+        unhealthy: { tcp_failures: 3, timeouts: 5 }
+  - name: users-upstream
+    targets: [{ target: "users-service:8002" }]
+    healthchecks: *healthchecks
+  - name: products-upstream
+    targets: [{ target: "products-service:8003" }]
+    healthchecks: *healthchecks
+
+# Services forward only to /v1 or /partner/v1, which keeps each upstream's
+# /metrics and /health unreachable from outside.
+services:
+  # Separate from the rest of auth so that it can carry a much stricter limit.
+  - name: auth-login
+    url: http://auth-upstream:80/v1/login
+    connect_timeout: &connect_timeout 2000
+    read_timeout: &read_timeout 15000
+    write_timeout: &write_timeout 15000
+    retries: 2
+    routes:
+      - name: auth-login-route
+        paths: [/api/v1/auth/login, /api/auth/login]
+        protocols: __API_PROTOCOLS__
+        methods: [POST, OPTIONS]
+        plugins:
+          - name: rate-limiting
+            config:
+              minute: __LOGIN_RATE_LIMIT_PER_MINUTE__
+              limit_by: ip
+              policy: redis
+              fault_tolerant: true
+              redis: &redis
+                host: redis
+                port: 6379
+                password: __REDIS_PASSWORD__
+                timeout: 250
+
+  - name: auth-service
+    url: http://auth-upstream:80/v1
+    connect_timeout: *connect_timeout
+    read_timeout: *read_timeout
+    write_timeout: *write_timeout
+    retries: 2
+    routes:
+      - name: auth-route
+        paths: [/api/v1/auth, /api/auth]
+        protocols: __API_PROTOCOLS__
+        methods: [POST, OPTIONS]
+
+  - name: users-service
+    url: http://users-upstream:80/v1
+    connect_timeout: *connect_timeout
+    read_timeout: *read_timeout
+    write_timeout: *write_timeout
+    retries: 2
+    routes:
+      - name: users-route
+        paths: [/api/v1/users, /api/users]
+        protocols: __API_PROTOCOLS__
+        methods: [GET, POST, PUT, PATCH, DELETE, OPTIONS]
+        plugins:
+          - name: jwt
+            config: &jwt
+              # Credentials are looked up by signing key, so several keys can be
+              # valid at once while one is being rotated.
+              key_claim_name: kid
+              claims_to_verify: [exp]
+              # Tokens in query strings leak into logs and browser history.
+              uri_param_names: []
+
+  - name: products-service
+    url: http://products-upstream:80/v1
+    connect_timeout: *connect_timeout
+    read_timeout: *read_timeout
+    write_timeout: *write_timeout
+    retries: 2
+    routes:
+      - name: products-jwt-route
+        paths: [/api/v1/products, /api/products]
+        protocols: __API_PROTOCOLS__
+        methods: [GET, POST, PUT, PATCH, DELETE, OPTIONS]
+        plugins:
+          - name: jwt
+            config: *jwt
+
+  - name: partner-catalog
+    url: http://products-upstream:80/partner/v1/catalog
+    connect_timeout: *connect_timeout
+    read_timeout: *read_timeout
+    write_timeout: *write_timeout
+    retries: 2
+    routes:
+      - name: partner-api-route
+        paths: [/partner/v1/catalog, /partner/catalog]
+        protocols: __API_PROTOCOLS__
+        methods: [GET]
+        plugins:
+          - name: key-auth
+            config:
+              key_names: [apikey]
+              key_in_header: true
+              key_in_query: false
+              key_in_body: false
+              hide_credentials: true
+          - name: acl
+            config:
+              allow: [catalog-partners]
+              hide_groups_header: true
+          - name: rate-limiting
+            config:
+              minute: __PARTNER_RATE_LIMIT_PER_MINUTE__
+              limit_by: consumer
+              policy: redis
+              fault_tolerant: true
+              redis: *redis
+
+routes:
+  # Answered by Kong itself, for load balancers and uptime checks. Always
+  # available over plain HTTP, even when the API requires HTTPS.
+  - name: gateway-health
+    paths: ["~/health$"]
+    protocols: [http, https]
+    methods: [GET]
+    plugins:
+      - name: request-termination
+        config:
+          status_code: 200
+          content_type: application/json; charset=utf-8
+          body: '{"status":"ok","service":"api-gateway"}'
+
+plugins:
+  # Runs before authentication: discard identity headers sent by the client, so
+  # that upstreams and logs only ever see the ones Kong sets.
+  - name: pre-function
+    config:
+      access:
+        - |
+          for _, name in ipairs({
+            "X-Consumer-ID", "X-Consumer-Username", "X-Consumer-Custom-ID",
+            "X-Consumer-Groups", "X-Authenticated-Groups",
+            "X-Credential-Identifier", "X-Anonymous-Consumer",
+          }) do
+            kong.service.request.clear_header(name)
+          end
+  - name: correlation-id
+    config:
+      header_name: X-Request-ID
+      generator: uuid
+      echo_downstream: true
+  - name: cors
+    config:
+      origins: __CORS_ORIGINS__
+      methods: [GET, POST, PUT, PATCH, DELETE, OPTIONS]
+      headers: [Accept, Authorization, Content-Type, X-Request-ID]
+      exposed_headers: [X-Request-ID, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, Retry-After]
+      credentials: true
+      max_age: 3600
+      preflight_continue: false
+  - name: request-size-limiting
+    config:
+      allowed_payload_size: 1
+      size_unit: megabytes
+  - name: rate-limiting
+    config:
+      minute: __RATE_LIMIT_PER_MINUTE__
+      limit_by: ip
+      policy: redis
+      # If Redis is down, keep serving traffic without limits. Account lockout
+      # in auth-service still protects logins.
+      fault_tolerant: true
+      redis: *redis
+  - name: response-transformer
+    config:
+      add:
+        headers: __SECURITY_HEADERS__
+  - name: prometheus
+    config:
+      per_consumer: true
+      status_code_metrics: true
+      latency_metrics: true
+      bandwidth_metrics: true
+      upstream_health_metrics: true
+
+consumers:
+  - username: gateway-users
+    jwt_secrets: __JWT_CREDENTIALS__
+  - username: partner-system
+    keyauth_credentials:
+      - key: __PARTNER_API_KEY__
+    acls:
+      - group: catalog-partners

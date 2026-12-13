@@ -1,0 +1,14 @@
+version: 2
+updates:
+  - package-ecosystem: pip
+    directories: ["/", "/common", "/auth-service"]
+    schedule: { interval: weekly }
+  - package-ecosystem: docker
+    directories: ["/auth-service", "/users-service", "/products-service"]
+    schedule: { interval: weekly }
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule: { interval: weekly }
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
