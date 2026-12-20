@@ -1,5 +1,5 @@
 # Run: pip install ./common -r auth-service/requirements.txt -r requirements-dev.txt
 pytest==9.2.0
 httpx==0.29.0
-PyYAML==6.0.4
+PyYAML==6.0.5
 ruff==0.17.7
